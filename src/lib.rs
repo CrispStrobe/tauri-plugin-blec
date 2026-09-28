@@ -38,6 +38,38 @@ pub fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// Registers the plugin immediately and initializes the platform BLE handler in the background.
+///
+/// This is intended for applications where Bluetooth is optional. On Linux, creating btleplug's
+/// manager can wait for D-Bus service activation (25 seconds with a missing BlueZ service).
+/// [`init`] necessarily blocks the application's first window for that whole interval and then
+/// panics. This variant keeps the command surface registered while initialization is pending;
+/// Rust and JavaScript calls receive `HandlerNotInitialized` until the handler is ready, and keep
+/// receiving that ordinary error if the host has no usable Bluetooth service.
+pub fn init_nonblocking() -> TauriPlugin<Wry> {
+    #[allow(unused)]
+    Builder::new("blec")
+        .invoke_handler(commands::commands())
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            android::init(app, api)?;
+            async_runtime::spawn(async {
+                match Handler::new().await {
+                    Ok(handler) => {
+                        if HANDLER.set(handler).is_ok() {
+                            handle_events().await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "BLE handler unavailable; plugin remains disabled");
+                    }
+                }
+            });
+            Ok(())
+        })
+        .build()
+}
+
 /// Returns the BLE handler to use blec from rust.
 /// # Errors
 /// Returns an error if the handler is not initialized.
